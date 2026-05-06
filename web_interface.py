@@ -43,6 +43,18 @@ MINIMAX_PROVIDER_CONFIG = {
     },
 }
 
+PERSISTED_CONFIG_KEYS = (
+    "agent_llm_provider",
+    "graph_llm_provider",
+    "agent_llm_model",
+    "graph_llm_model",
+    "api_key",
+    "anthropic_api_key",
+    "qwen_api_key",
+    "minimax_api_key",
+    "minimax_cn_api_key",
+)
+
 
 def apply_provider_defaults(config: Dict[str, Any], provider: str) -> None:
     """Set provider-specific default models in a config dictionary."""
@@ -79,13 +91,18 @@ class WebTradingAnalyzer:
     def __init__(self):
         """Initialize the web trading analyzer."""
         from default_config import DEFAULT_CONFIG
-        # Start with default config (OpenAI)
-        self.config = DEFAULT_CONFIG.copy()
-        self.trading_graph = TradingGraph(config=self.config)
+
         self.data_dir = Path("data")
 
         # Ensure data dir exists
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.llm_config_file = self.data_dir / "llm_config.json"
+
+        # Start with default config, then restore locally saved web settings.
+        self.config = DEFAULT_CONFIG.copy()
+        self.config.update(self.load_llm_config())
+        self.ensure_startup_provider_has_key()
+        self.trading_graph = TradingGraph(config=self.config)
 
         # Available assets and their display names
         self.asset_mapping = {
@@ -133,6 +150,72 @@ class WebTradingAnalyzer:
         # Load persisted custom assets
         self.custom_assets_file = self.data_dir / "custom_assets.json"
         self.custom_assets = self.load_custom_assets()
+
+    def ensure_startup_provider_has_key(self) -> None:
+        """Avoid failing startup when a provider was selected but no key was saved."""
+        provider = self.config.get("agent_llm_provider", "openai")
+        if provider in MINIMAX_PROVIDER_CONFIG:
+            provider_config = MINIMAX_PROVIDER_CONFIG[provider]
+            api_key = self.config.get(provider_config["config_key"], "")
+            if not api_key:
+                api_key = os.environ.get(provider_config["env_key"], "")
+            if not api_key:
+                api_key = next(
+                    (
+                        os.environ.get(env_key, "")
+                        for env_key in provider_config["fallback_env_keys"]
+                        if os.environ.get(env_key)
+                    ),
+                    "",
+                )
+            if not api_key:
+                print(f"No saved API key for {provider}; starting with OpenAI provider")
+                self.config["agent_llm_provider"] = "openai"
+                self.config["graph_llm_provider"] = "openai"
+                apply_provider_defaults(self.config, "openai")
+
+    def load_llm_config(self) -> Dict[str, Any]:
+        """Load persisted LLM provider settings saved from the web UI."""
+        try:
+            if self.llm_config_file.exists():
+                with open(self.llm_config_file, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    return {
+                        key: data[key]
+                        for key in PERSISTED_CONFIG_KEYS
+                        if key in data
+                    }
+        except Exception as e:
+            print(f"Error loading LLM config: {e}")
+        return {}
+
+    def save_llm_config(self) -> bool:
+        """Persist LLM provider settings saved from the web UI."""
+        try:
+            existing = {}
+            if self.llm_config_file.exists():
+                with open(self.llm_config_file, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    existing = loaded
+
+            data = {
+                key: self.config.get(key, "")
+                for key in PERSISTED_CONFIG_KEYS
+            }
+            for key in PERSISTED_CONFIG_KEYS:
+                if key.endswith("_api_key") or key == "api_key":
+                    if not data.get(key) and existing.get(key):
+                        data[key] = existing[key]
+
+            with open(self.llm_config_file, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+            os.chmod(self.llm_config_file, 0o600)
+            return True
+        except Exception as e:
+            print(f"Error saving LLM config: {e}")
+            return False
 
     def fetch_yfinance_data(
         self, symbol: str, interval: str, start_date: str, end_date: str
@@ -431,32 +514,72 @@ class WebTradingAnalyzer:
         pattern_image_filename = final_state.get("pattern_image_filename", "")
         trend_image_filename = final_state.get("trend_image_filename", "")
 
+        def parse_final_decision(raw_text: str) -> Dict[str, Any]:
+            """Parse structured final decision data with a text fallback."""
+            parsed = {
+                "decision": "",
+                "risk_reward_ratio": "",
+                "forecast_horizon": "",
+                "justification": "",
+                "raw": raw_text,
+            }
+            if not raw_text:
+                return parsed
+
+            cleaned_text = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL).strip()
+            start = cleaned_text.find("{")
+            end = cleaned_text.rfind("}") + 1
+            if start != -1 and end > start:
+                try:
+                    decision_data = json.loads(cleaned_text[start:end])
+                    parsed.update(
+                        {
+                            "decision": str(decision_data.get("decision", "")).upper(),
+                            "risk_reward_ratio": str(decision_data.get("risk_reward_ratio", "")),
+                            "forecast_horizon": str(decision_data.get("forecast_horizon", "")),
+                            "justification": str(decision_data.get("justification", "")),
+                        }
+                    )
+                    return parsed
+                except json.JSONDecodeError:
+                    pass
+
+            decision_match = re.search(r"\b(LONG|SHORT)\b", cleaned_text, flags=re.IGNORECASE)
+            if decision_match:
+                parsed["decision"] = decision_match.group(1).upper()
+
+            horizon_match = re.search(
+                r"(?:forecast\s*horizon|horizon)\s*[:\-]\s*([^\n\r]+)",
+                cleaned_text,
+                flags=re.IGNORECASE,
+            )
+            if horizon_match:
+                parsed["forecast_horizon"] = horizon_match.group(1).strip()
+
+            risk_match = re.search(
+                r"(?:risk\s*/?\s*reward(?:\s*ratio)?|risk_reward_ratio)\s*[:\-]\s*([0-9.]+\s*(?::|/|to)\s*[0-9.]+|[0-9.]+)",
+                cleaned_text,
+                flags=re.IGNORECASE,
+            )
+            if risk_match:
+                parsed["risk_reward_ratio"] = risk_match.group(1).strip()
+
+            justification_match = re.search(
+                r"(?:justification|rationale|reasoning)\s*[:\-]\s*(.+)",
+                cleaned_text,
+                flags=re.IGNORECASE | re.DOTALL,
+            )
+            parsed["justification"] = (
+                justification_match.group(1).strip()
+                if justification_match
+                else cleaned_text
+            )
+            return parsed
+
         # Parse final decision
-        final_decision = ""
+        final_decision = {}
         if final_decision_raw:
-            try:
-                # Try to extract JSON from the decision
-                start = final_decision_raw.find("{")
-                end = final_decision_raw.rfind("}") + 1
-                if start != -1 and end != 0:
-                    json_str = final_decision_raw[start:end]
-                    decision_data = json.loads(json_str)
-                    final_decision = {
-                        "decision": decision_data.get("decision", "N/A"),
-                        "risk_reward_ratio": decision_data.get(
-                            "risk_reward_ratio", "N/A"
-                        ),
-                        "forecast_horizon": decision_data.get(
-                            "forecast_horizon", "N/A"
-                        ),
-                        "justification": decision_data.get("justification", "N/A"),
-                    }
-                else:
-                    # If no JSON found, return the raw text
-                    final_decision = {"raw": final_decision_raw}
-            except json.JSONDecodeError:
-                # If JSON parsing fails, return the raw text
-                final_decision = {"raw": final_decision_raw}
+            final_decision = parse_final_decision(final_decision_raw)
 
         return {
             "success": True,
@@ -722,12 +845,12 @@ def output():
 
     # Default results if none provided
     default_results = {
-        "asset_name": "BTC",
+        "asset_name": "Sample Asset",
         "timeframe": "1h",
         "data_length": 1247,
         "technical_indicators": "RSI (14): 65.4 - Neutral to bullish momentum\nMACD: Bullish crossover with increasing histogram\nMoving Averages: Price above 50-day and 200-day MA\nBollinger Bands: Price in upper band, showing strength\nVolume: Above average volume supporting price action",
         "pattern_analysis": "Bull Flag Pattern: Consolidation after strong upward move\nGolden Cross: 50-day MA crossing above 200-day MA\nHigher Highs & Higher Lows: Uptrend confirmation\nVolume Pattern: Increasing volume on price advances",
-        "trend_analysis": "Primary Trend: Bullish (Long-term)\nSecondary Trend: Bullish (Medium-term)\nShort-term Trend: Consolidating with bullish bias\nADX: 28.5 - Moderate trend strength\nPrice Action: Higher highs and higher lows maintained\nMomentum: Positive divergence on RSI",
+        "trend_analysis": "Sample trend analysis will appear here after running a live analysis.",
         "pattern_chart": "",
         "trend_chart": "",
         "pattern_image_filename": "",
@@ -736,7 +859,7 @@ def output():
             "decision": "LONG",
             "risk_reward_ratio": "1:2.5",
             "forecast_horizon": "24-48 hours",
-            "justification": "Based on comprehensive analysis of technical indicators, pattern recognition, and trend analysis, the system recommends a LONG position on BTC. The analysis shows strong bullish momentum with key support levels holding, and multiple technical indicators confirming upward movement.",
+            "justification": "Based on comprehensive analysis of technical indicators, pattern recognition, and trend analysis, the system recommends a LONG position on the selected sample asset. The analysis shows strong bullish momentum with key support levels holding, and multiple technical indicators confirming upward movement.",
         },
     }
 
@@ -959,6 +1082,7 @@ def update_provider():
             if "API key not found" not in str(refresh_error):
                 raise
             print(f"Provider updated to {provider}; waiting for API key")
+            analyzer.save_llm_config()
             return jsonify(
                 {
                     "success": True,
@@ -967,6 +1091,7 @@ def update_provider():
                 }
             )
 
+        analyzer.save_llm_config()
         print(f"Provider updated to {provider} successfully")
         print(f"graph_llm_model updated to {analyzer.config['graph_llm_model']} successfully")
         print(f"agent_llm updated to {analyzer.config['agent_llm_model']} successfully")
@@ -979,7 +1104,7 @@ def update_provider():
 
 @app.route("/api/update-api-key", methods=["POST"])
 def update_api_key():
-    """API endpoint to update API key for OpenAI or Anthropic."""
+    """API endpoint to update API key for the selected LLM provider."""
     try:
         data = request.get_json()
         new_api_key = data.get("api_key")
@@ -1024,6 +1149,7 @@ def update_api_key():
         # Update the API key in the trading graph and refresh with the active provider.
         analyzer.trading_graph.update_api_key(new_api_key, provider=provider)
         analyzer.config.update(analyzer.trading_graph.config)
+        analyzer.save_llm_config()
 
         print(f"{provider} API key updated successfully")
         provider_name = PROVIDER_DISPLAY_NAMES.get(provider, provider)
