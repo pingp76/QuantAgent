@@ -42,6 +42,7 @@ def create_trend_agent(tool_llm, graph_llm, toolkit):
         # --- Tool definitions ---
         tools = [toolkit.generate_trend_image]
         time_frame = state["time_frame"]
+        stock_name = state.get("stock_name", "the selected asset")
 
         # --- Check for precomputed image in state ---
         trend_image_b64 = state.get("trend_image")
@@ -98,11 +99,16 @@ def create_trend_agent(tool_llm, graph_llm, toolkit):
 
         # --- Step 3: Vision analysis with image (precomputed or generated) ---
         if trend_image_b64:
+            kline_data_text = json.dumps(state["kline_data"], indent=2)
             image_prompt = [
                 {
                     "type": "text",
                     "text": (
                         f"This candlestick ({time_frame} K-line) chart includes automated trendlines: the **blue line** is support, and the **red line** is resistance, both derived from recent closing prices.\n\n"
+                        f"The asset is exactly: {stock_name}. Analyze this asset only.\n\n"
+                        "If your current model/API cannot inspect the attached image, do not say that chart data is missing. "
+                        "Use the OHLC data below as the source of truth and infer the short-term trend from recent highs, lows, closes, and momentum.\n\n"
+                        f"OHLC data:\n{kline_data_text}\n\n"
                         "Analyze how price interacts with these lines — are candles bouncing off, breaking through, or compressing between them?\n\n"
                         "Based on trendline slope, spacing, and recent K-line behavior, predict the likely short-term trend: **upward**, **downward**, or **sideways**. "
                         "Support your prediction with respect to prediction, reasoning, signals."

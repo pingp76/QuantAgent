@@ -33,6 +33,7 @@ def create_pattern_agent(tool_llm, graph_llm, toolkit):
         # --- Tool and pattern definitions ---
         tools = [toolkit.generate_kline_image]
         time_frame = state["time_frame"]
+        stock_name = state.get("stock_name", "the selected asset")
         pattern_text = """
         Please refer to the following classic candlestick patterns:
 
@@ -122,11 +123,16 @@ def create_pattern_agent(tool_llm, graph_llm, toolkit):
 
         # --- Step 3: Vision analysis with image (precomputed or generated) ---
         if pattern_image_b64:
+            kline_data_text = json.dumps(state["kline_data"], indent=2)
             image_prompt = [
                 {
                     "type": "text",
                     "text": (
                         f"This is a {time_frame} candlestick chart generated from recent OHLC market data.\n\n"
+                        f"The asset is exactly: {stock_name}. Analyze this asset only.\n\n"
+                        "If your current model/API cannot inspect the attached image, do not say that chart data is missing. "
+                        "Use the OHLC data below as the source of truth for candlestick pattern analysis.\n\n"
+                        f"OHLC data:\n{kline_data_text}\n\n"
                         f"{pattern_text}\n\n"
                         "Determine whether the chart matches any of the patterns listed. "
                         "Clearly name the matched pattern(s), and explain your reasoning based on structure, trend, and symmetry."

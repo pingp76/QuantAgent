@@ -504,7 +504,7 @@
                          </div>
                          <div class="col-md-4 d-flex">
                              <div class="stats-card w-100">
-                                 <div class="stats-number">{{ results.asset_name if results.asset_name else 'BTC' }}</div>
+                                 <div class="stats-number">{{ results.asset_name if results.asset_name else 'Selected Asset' }}</div>
                                  <div class="stats-label">Asset</div>
                              </div>
                          </div>
@@ -520,20 +520,26 @@
                          {% if results.final_decision and results.final_decision.decision %}
                              <span class="decision-badge decision-{{ results.final_decision.decision.lower() }}">{{ results.final_decision.decision }}</span>
                          {% else %}
-                             <span class="decision-badge decision-long">LONG</span>
+                             <span class="decision-badge">N/A</span>
                          {% endif %}
                      </div>
                      <div>
                          {% if results.final_decision %}
-                             <p><strong>Forecast Horizon:</strong> {{ results.final_decision.forecast_horizon if results.final_decision.forecast_horizon else '24-48 hours' }}</p>
-                             <p><strong>Risk/Reward Ratio:</strong> {{ results.final_decision.risk_reward_ratio if results.final_decision.risk_reward_ratio else '1:2.5' }}</p>
+                             <p><strong>Forecast Horizon:</strong> {{ results.final_decision.forecast_horizon if results.final_decision.forecast_horizon else 'N/A' }}</p>
+                             <p><strong>Risk/Reward Ratio:</strong> {{ results.final_decision.risk_reward_ratio if results.final_decision.risk_reward_ratio else 'N/A' }}</p>
                              <p><strong>Justification:</strong></p>
-                             <p>{{ results.final_decision.justification if results.final_decision.justification else 'Based on comprehensive analysis of technical indicators, pattern recognition, and trend analysis, the system recommends a LONG position on BTC. The analysis shows strong bullish momentum with key support levels holding, and multiple technical indicators confirming upward movement.' }}</p>
+                             {% if results.final_decision.justification and results.final_decision.justification != 'N/A' %}
+                                 <p>{{ results.final_decision.justification }}</p>
+                             {% elif results.final_decision.raw %}
+                                 <p>{{ results.final_decision.raw }}</p>
+                             {% else %}
+                                 <p>No structured justification was returned by the model.</p>
+                             {% endif %}
                          {% else %}
-                             <p><strong>Forecast Horizon:</strong> 24-48 hours</p>
-                             <p><strong>Risk/Reward Ratio:</strong> 1:2.5</p>
+                             <p><strong>Forecast Horizon:</strong> N/A</p>
+                             <p><strong>Risk/Reward Ratio:</strong> N/A</p>
                              <p><strong>Justification:</strong></p>
-                             <p>Based on comprehensive analysis of technical indicators, pattern recognition, and trend analysis, the system recommends a LONG position on BTC. The analysis shows strong bullish momentum with key support levels holding, and multiple technical indicators confirming upward movement.</p>
+                             <p>No final decision was returned by the model.</p>
                          {% endif %}
                      </div>
                  </div>
@@ -588,10 +594,6 @@
                             {% endif %}
                         </div>
                         
-                        <div class="form-group">
-                            <h5>Pattern Reliability:</h5>
-                            <p>Descending triangle has a high success rate for bearish continuation patterns. Key support level at 110,000.</p>
-                        </div>
                     </div>
                     
                     <!-- Right Panel: Pattern Visualization -->
@@ -605,7 +607,7 @@
                             {% else %}
                                 <img src="/api/images/pattern" alt="Pattern Analysis Chart" class="analysis-image">
                             {% endif %}
-                            <p class="chart-caption">Desc Triangle Overlay</p>
+                            <p class="chart-caption">Candlestick Pattern Chart</p>
                         </div>
                     </div>
                 </div>
@@ -622,20 +624,11 @@
                             <h4 class="panel-title">
                                 <i class="fas fa-analytics"></i> Trend Analysis
                             </h4>
-                            <div class="form-group">
-                                <h5>Trend Strength Indicators:</h5>
-                                <ul>
-                                    <li><strong>ADX:</strong> 28.5 - Moderate trend strength</li>
-                                    <li><strong>RSI Divergence:</strong> Positive divergence detected</li>
-                                    <li><strong>Momentum:</strong> Declining momentum indicators</li>
-                                    <li><strong>Volume:</strong> Decreasing volume on rallies</li>
-                                </ul>
-                            </div>
-                            
-                            <div class="form-group">
-                                <h5>Likely Downtrend Signal:</h5>
-                                <p>Consistent downward slope and inability to break resistance suggest continued bearish pressure. Short-term trend likely to continue downward.</p>
-                            </div>
+                            {% if results.trend_analysis %}
+                                <div class="auto-beautify">{{ results.trend_analysis | safe }}</div>
+                            {% else %}
+                                <p>No trend analysis was returned by the model.</p>
+                            {% endif %}
                         </div>
                         
                         <div class="panel">
